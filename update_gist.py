@@ -173,13 +173,29 @@ def config_to_vless_link(config_str: str, remarks: str = "") -> Optional[str]:
 
     settings = outbound.get("settings", {}) or {}
 
-    vnext_list = settings.get("vnext", [{}])
+    # ========================================================
+    # VLESS UUID
+    #
+    # БЕРЁМ UUID ИЗ settings.id
+    # как во втором скрипте.
+    #
+    # НЕ используем:
+    # settings.vnext[0].users[0].id
+    # ========================================================
+
+    uuid = settings.get("id", "")
+
+    if not uuid:
+        return None
+
+    # ========================================================
+    # ADDRESS / PORT
+    #
+    # Они по-прежнему берутся из vnext.
+    # ========================================================
+
+    vnext_list = settings.get("vnext", [])
     vnext = vnext_list[0] if vnext_list else {}
-
-    users_list = vnext.get("users", [{}])
-    user = users_list[0] if users_list else {}
-
-    uuid = user.get("id", "")
 
     # ========================================================
     # ПРИНУДИТЕЛЬНО МЕНЯЕМ ТОЛЬКО АДРЕС
@@ -190,7 +206,9 @@ def config_to_vless_link(config_str: str, remarks: str = "") -> Optional[str]:
     # Порт оставляем оригинальный
     port = vnext.get("port", 443)
 
-    encryption = user.get("encryption", "none")
+    # encryption теперь тоже берём из settings,
+    # а если его там нет — оставляем none
+    encryption = settings.get("encryption", "none")
 
     # ========================================================
     # STREAM SETTINGS
@@ -211,9 +229,8 @@ def config_to_vless_link(config_str: str, remarks: str = "") -> Optional[str]:
 
     alpn = tls.get("alpn", [])
 
-    # ВАЖНО:
-    # tlsSettings.fingerprint полностью игнорируем.
-    # fp всегда будет hellorandomized.
+    # fingerprint оригинального JSON игнорируем.
+    # Всегда hellorandomized.
     # ========================================================
 
     # ========================================================
@@ -258,11 +275,6 @@ def config_to_vless_link(config_str: str, remarks: str = "") -> Optional[str]:
 
     # ========================================================
     # СОБИРАЕМ QUERY
-    #
-    # ВАЖНО:
-    # allowInsecure всегда 1
-    # fp всегда hellorandomized
-    # fingerprint из оригинального JSON НЕ используется
     # ========================================================
 
     params = {
