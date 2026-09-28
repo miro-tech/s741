@@ -153,14 +153,17 @@ def update_gist(content: str):
 # ============================================================
 
 def config_to_vless_link(config_str: str, remarks: str = "") -> Optional[str]:
-    """Преобразует JSON-конфиг Xray/V2Ray в vless:// ссылку"""
+    """Преобразует исходный JSON-конфиг Xray/V2Ray в vless:// без изменения параметров."""
 
     try:
         cfg = json.loads(config_str) if isinstance(config_str, str) else config_str
     except (json.JSONDecodeError, TypeError):
         return None
 
-    # Ищем outbound с протоколом vless
+    # --------------------------------------------------------
+    # Ищем outbound VLESS
+    # --------------------------------------------------------
+
     outbound = None
 
     for ob in cfg.get("outbounds", []):
@@ -173,144 +176,332 @@ def config_to_vless_link(config_str: str, remarks: str = "") -> Optional[str]:
 
     settings = outbound.get("settings", {}) or {}
 
-    # ========================================================
-    # VLESS UUID
+    # --------------------------------------------------------
+    # UUID
     #
-    # БЕРЁМ UUID ИЗ settings.id
-    # как во втором скрипте.
-    #
-    # НЕ используем:
-    # settings.vnext[0].users[0].id
-    # ========================================================
+    # Поддерживаем оба распространённых варианта:
+    #   settings.id
+    #   settings.vnext[0].users[0].id
+    # --------------------------------------------------------
 
     uuid = settings.get("id", "")
+
+    vnext_list = settings.get("vnext", []) or []
+    vnext = vnext_list[0] if vnext_list else {}
+
+    users = vnext.get("users", []) or []
+
+    if not uuid and users:
+        uuid = users[0].get("id", "")
 
     if not uuid:
         return None
 
-    # ========================================================
+    # --------------------------------------------------------
     # ADDRESS / PORT
     #
-    # Они по-прежнему берутся из vnext.
-    # ========================================================
+    # БЕРЁМ ОРИГИНАЛЬНЫЕ
+    # --------------------------------------------------------
 
-    vnext_list = settings.get("vnext", [])
-    vnext = vnext_list[0] if vnext_list else {}
+    address = vnext.get("address", "")
 
-    # ========================================================
-    # ПРИНУДИТЕЛЬНО МЕНЯЕМ ТОЛЬКО АДРЕС
-    # ========================================================
+    if not address:
+        return None
 
-    address = "8.6.112.0"
-
-    # Порт оставляем оригинальный
     port = vnext.get("port", 443)
 
-    # encryption теперь тоже берём из settings,
-    # а если его там нет — оставляем none
-    encryption = settings.get("encryption", "none")
+    # --------------------------------------------------------
+    # USER SETTINGS
+    # --------------------------------------------------------
 
-    # ========================================================
+    user = users[0] if users else {}
+
+    encryption = (
+        settings.get("encryption")
+        or user.get("encryption")
+        or "none"
+    )
+
+    flow = (
+        user.get("flow")
+        or settings.get("flow")
+        or ""
+    )
+
+    # --------------------------------------------------------
     # STREAM SETTINGS
-    # ========================================================
+    # --------------------------------------------------------
 
     stream = outbound.get("streamSettings", {}) or {}
 
     network = stream.get("network", "tcp")
     security = stream.get("security", "none")
 
-    # ========================================================
+    # --------------------------------------------------------
     # TLS
-    # ========================================================
+    # --------------------------------------------------------
 
     tls = stream.get("tlsSettings", {}) or {}
 
-    sni = tls.get("serverName", "")
+    sni = (
+        tls.get("serverName")
+        or tls.get("server_name")
+        or ""
+    )
 
     alpn = tls.get("alpn", [])
 
-    # fingerprint оригинального JSON игнорируем.
-    # Всегда hellorandomized.
-    # ========================================================
-
-    # ========================================================
-    # XHTTP / HTTP
-    # ========================================================
-
-    xhttp = (
-        stream.get("xhttpSettings", {})
-        or stream.get("httpSettings", {})
-        or {}
+    fingerprint = (
+        tls.get("fingerprint")
+        or tls.get("fp")
+        or ""
     )
 
-    # ========================================================
-    # WebSocket
-    # ========================================================
+    # --------------------------------------------------------
+    # REALITY
+    # --------------------------------------------------------
+
+    reality = stream.get("realitySettings", {}) or {}
+
+    reality_pbk = reality.get("publicKey", "")
+    reality_sid = reality.get("shortId", "")
+    reality_spx = reality.get("spiderX", "")
+
+    reality_fp = (
+        reality.get("fingerprint")
+        or reality.get("fp")
+        or fingerprint
+        or ""
+    )
+
+    reality_server_name = (
+        reality.get("serverName")
+        or sni
+        or ""
+    )
+
+    # --------------------------------------------------------
+    # XHTTP / HTTP
+    # --------------------------------------------------------
+
+    xhttp = stream.get("xhttpSettings", {}) or {}
+
+    http = stream.get("httpSettings", {}) or {}
+
+    # --------------------------------------------------------
+    # WEBSOCKET
+    # --------------------------------------------------------
 
     ws = stream.get("wsSettings", {}) or {}
 
-    # ========================================================
+    ws_headers = ws.get("headers", {}) or {}
+
+    # --------------------------------------------------------
+    # GRPC
+    # --------------------------------------------------------
+
+    grpc = stream.get("grpcSettings", {}) or {}
+
+    # --------------------------------------------------------
+    # TCP
+    # --------------------------------------------------------
+
+    tcp = stream.get("tcpSettings", {}) or {}
+
+    # --------------------------------------------------------
     # HOST
-    # ========================================================
+    #
+    # Используем значение из соответствующего транспорта.
+    # Ничего не подменяем SNI, если host отсутствует.
+    # --------------------------------------------------------
 
-    host = (
-        xhttp.get("host")
-        or (ws.get("headers", {}) or {}).get("Host")
-        or (ws.get("headers", {}) or {}).get("host")
-        or ws.get("host")
-        or sni
-    )
+    host = ""
 
-    # ========================================================
+    if network == "xhttp":
+        host = xhttp.get("host", "")
+
+    elif network in ("ws", "websocket"):
+        host = (
+            ws_headers.get("Host")
+            or ws_headers.get("host")
+            or ws.get("host", "")
+        )
+
+    elif network in ("http", "h2"):
+        host = (
+            http.get("host", "")
+            or (
+                http.get("headers", {}) or {}
+            ).get("Host", "")
+            or (
+                http.get("headers", {}) or {}
+            ).get("host", "")
+        )
+
+        # Xray может хранить host как список
+        if isinstance(host, list):
+            host = ",".join(str(x) for x in host)
+
+    # --------------------------------------------------------
     # PATH
-    # ========================================================
+    # --------------------------------------------------------
 
-    path = xhttp.get("path") or ws.get("path") or "/"
+    path = ""
 
-    # ========================================================
+    if network == "xhttp":
+        path = xhttp.get("path", "")
+
+    elif network in ("ws", "websocket"):
+        path = ws.get("path", "")
+
+    elif network in ("http", "h2"):
+        path = http.get("path", "")
+
+    # --------------------------------------------------------
     # XHTTP MODE
-    # ========================================================
+    # --------------------------------------------------------
 
     mode = xhttp.get("mode", "")
 
-    # ========================================================
-    # СОБИРАЕМ QUERY
-    # ========================================================
+    # --------------------------------------------------------
+    # gRPC SERVICE NAME
+    # --------------------------------------------------------
 
-    params = {
-        "allowInsecure": "1",
-        "alpn": ",".join(alpn) if isinstance(alpn, list) else alpn,
-        "encryption": encryption,
-        "fp": "hellorandomized",
-        "host": host,
-        "path": path,
-        "security": security,
-        "sni": sni,
-        "type": network,
-    }
-
-    if mode:
-        params["mode"] = mode
-
-    # Убираем пустые значения
-    query = "&".join(
-        f"{k}={quote(str(v))}"
-        for k, v in params.items()
-        if v
+    service_name = (
+        grpc.get("serviceName")
+        or grpc.get("service_name")
+        or ""
     )
 
-    # ========================================================
-    # REMARK
-    # ========================================================
+    # --------------------------------------------------------
+    # QUERY
+    # --------------------------------------------------------
+
+    params = []
+
+    def add_param(key, value):
+        if value is None:
+            return
+
+        if isinstance(value, list):
+            value = ",".join(str(x) for x in value)
+
+        value = str(value)
+
+        if value == "":
+            return
+
+        params.append(
+            f"{key}={quote(value, safe='')}"
+        )
+
+    # --------------------------------------------------------
+    # Общие VLESS/Xray параметры
+    # --------------------------------------------------------
+
+    if encryption:
+        add_param("encryption", encryption)
+
+    if flow:
+        add_param("flow", flow)
+
+    if network:
+        add_param("type", network)
+
+    if security:
+        add_param("security", security)
+
+    # --------------------------------------------------------
+    # TLS
+    # --------------------------------------------------------
+
+    if sni:
+        add_param("sni", sni)
+
+    if alpn:
+        add_param("alpn", alpn)
+
+    if fingerprint:
+        add_param("fp", fingerprint)
+
+    # --------------------------------------------------------
+    # REALITY
+    # --------------------------------------------------------
+
+    if security == "reality":
+
+        if reality_fp:
+            add_param("fp", reality_fp)
+
+        if reality_server_name:
+            add_param("sni", reality_server_name)
+
+        if reality_pbk:
+            add_param("pbk", reality_pbk)
+
+        if reality_sid:
+            add_param("sid", reality_sid)
+
+        if reality_spx:
+            add_param("spx", reality_spx)
+
+    # --------------------------------------------------------
+    # HOST / PATH
+    # --------------------------------------------------------
+
+    if host:
+        add_param("host", host)
+
+    if path:
+        add_param("path", path)
+
+    # --------------------------------------------------------
+    # XHTTP
+    # --------------------------------------------------------
+
+    if mode:
+        add_param("mode", mode)
+
+    # --------------------------------------------------------
+    # gRPC
+    # --------------------------------------------------------
+
+    if service_name:
+        add_param("serviceName", service_name)
+
+    if grpc.get("multiMode"):
+        add_param("multiMode", "true")
+
+    if grpc.get("authority"):
+        add_param("authority", grpc.get("authority"))
+
+    # --------------------------------------------------------
+    # TCP HEADER
+    # --------------------------------------------------------
+
+    header = tcp.get("header", {}) or {}
+
+    if header:
+        header_type = header.get("type", "")
+
+        if header_type:
+            add_param("headerType", header_type)
+
+    # --------------------------------------------------------
+    # Собираем URL
+    # --------------------------------------------------------
+
+    query = "&".join(params)
 
     name = remarks or cfg.get("remarks", "proxy")
-    name = quote(str(name))
 
-    # ========================================================
-    # ГОТОВАЯ VLESS
-    # ========================================================
+    link = f"vless://{uuid}@{address}:{port}"
 
-    link = f"vless://{uuid}@{address}:{port}?{query}#{name}"
+    if query:
+        link += "?" + query
+
+    if name:
+        link += "#" + quote(str(name), safe="")
 
     return link
 
